@@ -125,3 +125,11 @@
 机制：initramfs-tools 的 `panic()` 在内核命令行有 `panic=` 时只等若干秒然后重启，不运行 `/scripts/panic/` 下的救援脚本；没有 `panic=` 时才运行救援脚本再进交互 shell。
 
 做法：试飞条目带 `panic=15 hung_task_panic=1`，任何失败都自动重启，落点是旧系统；提交条目不带 `panic=`，initramfs 阶段的失败交给救援脚本翻回旧系统并重启。代价是提交后内核级 panic 或硬挂起不自动重启，需要平台强制重启介入。
+
+## 17. 试飞脚本在彩排里修掉的三类错误
+
+机制：三条都只在彩排整跑里暴露，修复后的形态通过了全部场景。
+
+- `with_syslinux_boot` 的回调参数在两种情形下含义不一致：Ubuntu 侧传 `/boot`，sid 侧传 vda1 的挂载点，回调里统一拼 `$d/boot/syslinux.cfg`，于是 Ubuntu 侧的 arm 和 rollback 去找 `/boot/boot/syslinux.cfg`，一启动就退出。约定统一成"传入含有 `syslinux.cfg` 的目录"，见 `scripts/sid-trial/sid-trial-lib.sh`。
+- `sid-trial-arm` 的 EXIT trap 在正常路径已经卸载之后又执行一次 `umount`，把成功运行的退出码变成 32。做法是正常路径卸载后 `trap - EXIT` 解除 trap，trap 只负责中途出错时的清理。
+- `sid-trial-commit` 原先在 sid 里核对 `/boot/sid/`，但 syslinux 实际加载的副本在旧系统 ext4 的 `/boot/sid/`；sid 自己的 `/boot` 是 btrfs 上的另一个目录，检查永远不过。改成核对回调参数指向的旧系统目录。

@@ -23,7 +23,7 @@ mmdebstrap --variant=standard \
 3. 网络：静态地址，网卡名依赖内核 cmdline 的 `net.ifnames=0`；启用 systemd-networkd。
 4. DNS：mmdebstrap 构建结束会删 `/etc/resolv.conf`，所以用 oneshot 单元在每次启动时写；单元必须 `After=systemd-remount-fs.service`，否则会赶在根重挂 rw 之前运行而报只读错误（见踩坑 8）。
 5. fstab：btrfs 三个子卷（`@`、`@home`、`@snapshots`），UUID 用 `@@BTRFS_UUID@@` 占位，由安装器落盘时替换；virtiofs 共享按旧系统原样复现，全部 `nofail`，只建挂载点不写内容。virtiofs 挂载是 util-linux 直接走 mount(2)，不需要额外的 mount helper，新系统只需要 virtiofs 内核模块。
-6. 其他：sysctl 对齐旧系统、时区、locale；`ssh.service` 常驻而不是 socket 激活（与旧系统一致）；serial-getty。qemu-guest-agent 在该版本是 static 单元（没有 `[Install]`），`systemctl enable` 不会建链接，要手工链到 `multi-user.target.wants`。新系统不装 cloud-init。
+6. 其他：sysctl 对齐旧系统（具体值与写法见 `scripts/sid-setup.sh` 的 `/etc/sysctl.d/90-parity.conf` 段）、时区、locale；`ssh.service` 常驻而不是 socket 激活（与旧系统一致）；serial-getty。qemu-guest-agent 在该版本是 static 单元（没有 `[Install]`），`systemctl enable` 不会建链接，要手工链到 `multi-user.target.wants`。新系统不装 cloud-init。
 
 ## RAM 安装器
 
@@ -37,8 +37,19 @@ mmdebstrap --variant=standard \
 安装器的逻辑和数值在 `scripts/installer/init` 与 `installer.conf`：
 
 - 预检：分区表形态、vda1 起点与 boot 标记、`ldlinux.sys` 最高物理块在保留区之内。任何一项不符就退出，盘一个字节都不动。保留区的块数按 4KiB 块大小换算（`KEEP_SECTORS / 8`），旧系统 ext4 必须是 4KiB 块；1KiB 块要改成用 `dumpe2fs` 读块大小后换算。
-- 落盘：`e2fsck` 后 `resize2fs` 缩小 ext4，`sfdisk` 写新分区表（`--no-tell-kernel`），`blockdev --rereadpt` 刷新内核视图，`mkfs.btrfs` 建 vda2 和三个子卷，`unsquashfs` 解包，替换 fstab 占位符，把 `@` 里的 `/home` 搬进 `@home`，`sync`、卸载、`reboot -f`。
+- 落盘：`e2fsck` 后 `resize2fs` 缩小 ext4，`sfdisk` 写新分区表（`--no-tell-kernel`），`blockdev --rereadpt` 刷新内核视图（initrd 里没有 udev，不显式刷新的话内核视图不会自己更新），`mkfs.btrfs` 建 vda2 和三个子卷，`unsquashfs` 解包，替换 fstab 占位符，把 `@` 里的 `/home` 搬进 `@home`，`sync`、卸载、`reboot -f`。
 - 安装器对已完成的形态是幂等的，任何一步失败都可以原样重跑。
+
+每步失败后的磁盘状态（旧系统是否可启动）：
+
+| 失败位置 | ext4 | 分区表 | 旧系统 |
+| --- | --- | --- | --- |
+| 预检拒绝 | 未变 | 未变 | 可启动，盘未被改动 |
+| 缩容中 | 未变或已缩容 | 未变 | 可启动 |
+| 缩容后、改表前 | 已缩容 | 未变 | 可启动 |
+| 写分区表中 | 已缩容 | 可能已写入部分条目 | 可启动 |
+| 写表后、`rereadpt` 失败 | 已缩容 | 盘上是新表，内核视图未刷新 | 可启动；重启后新表生效，重跑走 `landed` 分支 |
+| `mkfs.btrfs` 之后 | 已缩容 | 已改 | 可启动；引导链未动，不依赖新分区 |
 
 生产几何（512GiB 盘缩到 32GiB 保留区）与彩排几何（12GiB 缩到 8GiB）只差 `installer.conf` 的数值，脚本是同一份。
 
