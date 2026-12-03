@@ -4,6 +4,8 @@
 
 ## 构建 sid rootfs
 
+旧系统需要先装好：`mmdebstrap`（构建 rootfs）、`squashfs-tools`（打包 rootfs.sqfs）、`kexec-tools`（试飞）、`syslinux-common` 和 `extlinux`（彩排造盘用）。
+
 用 mmdebstrap 构建。`--variant=standard` 加常用包，`--include` 里必须有安装器要带进 initrd 的 `squashfs-tools`；其余工具（blkid、sfdisk、mkfs.btrfs 等）来自基础系统或常用包。
 
 ```bash
@@ -20,8 +22,8 @@ mmdebstrap --variant=standard \
 2. SSH：沿用旧系统的 host key（客户端 known_hosts 不变），关闭密码登录；删掉新版 OpenSSH 自动生成的多余 host key。
 3. 网络：静态地址，网卡名依赖内核 cmdline 的 `net.ifnames=0`；启用 systemd-networkd。
 4. DNS：mmdebstrap 构建结束会删 `/etc/resolv.conf`，所以用 oneshot 单元在每次启动时写；单元必须 `After=systemd-remount-fs.service`，否则会赶在根重挂 rw 之前运行而报只读错误（见踩坑 8）。
-5. fstab：btrfs 三个子卷（`@`、`@home`、`@snapshots`），UUID 用 `@@BTRFS_UUID@@` 占位，由安装器落盘时替换；virtiofs 共享按旧系统原样复现，全部 `nofail`，只建挂载点不写内容。
-6. 其他：sysctl 对齐旧系统、时区、locale；`ssh.service` 常驻而不是 socket 激活（与旧系统一致）；serial-getty；qemu-guest-agent。
+5. fstab：btrfs 三个子卷（`@`、`@home`、`@snapshots`），UUID 用 `@@BTRFS_UUID@@` 占位，由安装器落盘时替换；virtiofs 共享按旧系统原样复现，全部 `nofail`，只建挂载点不写内容。virtiofs 挂载是 util-linux 直接走 mount(2)，不需要额外的 mount helper，新系统只需要 virtiofs 内核模块。
+6. 其他：sysctl 对齐旧系统、时区、locale；`ssh.service` 常驻而不是 socket 激活（与旧系统一致）；serial-getty。qemu-guest-agent 在该版本是 static 单元（没有 `[Install]`），`systemctl enable` 不会建链接，要手工链到 `multi-user.target.wants`。新系统不装 cloud-init。
 
 ## RAM 安装器
 
@@ -54,4 +56,4 @@ mmdebstrap --variant=standard \
 
 ## 彩排
 
-正式落盘前，在嵌套虚拟机里把落盘和试飞完整跑一遍：`scripts/rehearsal/run-rehearsal.sh`，假旧盘是可丢弃的 qcow2，把预检拒绝、落盘、kexec 试飞、真实引导试飞、各种失败回退都验证一遍。彩排的价值在阶段 3 之前暴露问题（`ldlinux.sys` 搬家、initrd 工具冲突、secure_path 都是彩排撞出来的）。
+正式落盘前，在嵌套虚拟机里把落盘和试飞完整跑一遍：`scripts/rehearsal/run-rehearsal.sh`，假旧盘是可丢弃的 qcow2，把预检拒绝、落盘、kexec 试飞、真实引导试飞、各种失败回退都验证一遍。假旧盘按真实来历造：先按保留区大小建文件系统、装 extlinux，再在线扩到整个分区，这样 `ldlinux.sys` 必然落在保留区里，预检和缩容才测到真实路径（见踩坑 7）。彩排的价值在阶段 3 之前暴露问题（`ldlinux.sys` 搬家、initrd 工具冲突、secure_path 都是彩排撞出来的）。

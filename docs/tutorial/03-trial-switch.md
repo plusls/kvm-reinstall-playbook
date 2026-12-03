@@ -42,6 +42,8 @@ commit 条目故意不带 `panic=`：initramfs 阶段的失败由救援脚本（
         起来了但 SSH 不通 ──15 分钟后定时器强制重启──▶ 旧系统
         SSH 进去 commit ──▶ sid 成为默认
 
+手工保底：从任一侧挂载旧分区，把 `/boot/syslinux.cfg` 首行改成 `DEFAULT linux`，`sync` 后重启。这条不依赖新系统里的任何脚本和单元。
+
 ## 脚本
 
 - `scripts/phase1/sid-trial-setup.sh`：把机制装进 sid-root 并重新生成 initrd。
