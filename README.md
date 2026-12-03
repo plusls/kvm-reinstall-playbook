@@ -37,16 +37,20 @@
 
 ## 脚本
 
-`scripts/` 下按阶段分组，都是参考实现。脚本里引用的构建目录（`/home/admin/reinstall`）、用户名（`admin`）、主机名（`debian-vm`）、共享挂载点（`/mnt/shareN`）要换成自己环境的。部分脚本含平台特定逻辑（virtiofs 共享、平台注入的用户和密钥），复用前先读一遍。
+`scripts/` 下按原始部署布局组织，脚本之间的相对引用（`$BUILD/scripts/...`）与仓库结构一致，`BUILD` 默认是 `/home/admin/reinstall`，换成自己的构建目录即可。脚本里引用的用户名（`admin`）、主机名（`debian-vm`）、共享挂载点（`/mnt/shareN`）、旧系统 UUID（`@@OLD_UUID@@`）要换成自己环境的。部分脚本含平台特定逻辑（virtiofs 共享、平台注入的用户和密钥），复用前先读一遍。
 
     scripts/
-      recon/       只读侦察（示例）
-      phase0/      备份与装包
-      phase1/      构建 rootfs、安装器、试飞脚本
-      installer/   RAM 安装器的 init 与配置
-      trial/       syslinux 试飞机制（arm/commit/rollback/earlyflip/定时器）
-      rehearsal/   嵌套虚拟机彩排编排
-      migrate/     grub 换装彩排、迁移与单分区提交
+      installer/          RAM 安装器的 init 与配置
+      sid-trial/          syslinux 试飞机制（arm/commit/rollback/earlyflip/定时器）
+      rehearsal/          嵌套虚拟机彩排编排
+      migrate/            grub 换装彩排、迁移与单分区提交
+      phase0-*.sh         备份与装包
+      phase1-build-*.sh   构建 rootfs 与 RAM 安装器
+      sid-setup.sh        新系统 chroot 配置
+      sid-trial-setup.sh  把试飞脚本装进 rootfs 与 initrd
+      customize-hook.sh   mmdebstrap 的 chroot hook
+      parity.sh           对齐清单采集
+      kernel-recon.sh     只读侦察示例
 
 ## 安全边界
 
@@ -60,5 +64,5 @@
 - RAM 安装器是唯一没有现成工具兜底的部分，靠彩排和每步失败后的磁盘状态表控制。
 - 有两类失败机制够不着：syslinux 加载不了内核或 initrd、内核在 init 运行前硬挂起。两者都需要平台强制重启，且重启后多半仍撞同一组合（见踩坑 13）。
 - 提交条目不带 `panic=`，提交后内核级 panic 或硬挂起不会自动重启（见踩坑 16）。
-- sid 是滚动发行版，没有安全支持，偶发损坏包；`@snapshots` 子卷就是为此准备的，装不装 snapper 另议。
-- 平台监控组件（vmagent、node_exporter 等）是否在新系统重建，取决于平台的管理需求，本方案默认不装。
+- sid 是滚动发行版，没有安全支持，偶发损坏包；`@snapshots` 子卷就是为此准备的，构建脚本默认装了 snapper，不需要的话从 `INCLUDE` 里去掉。
+- 平台监控组件（vmagent、node_exporter 等）是否在新系统重建，取决于平台的管理需求，本方案默认不装；绑定旧内核 ABI 的预编译内核外模块（FUSE 模块之类）默认不重建，新内核 ABI 不同且通常没有源码。

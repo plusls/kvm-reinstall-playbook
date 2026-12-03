@@ -39,8 +39,16 @@
 ## 回退设计
 
 - 删旧分区前有双分区验收。
-- 单分区验收失败时，旧分区数据块没被动过（文件系统未扩容前不会写进那块区域），可以手工写回两分区表再重启回旧系统。
+- 单分区验收失败时要回到旧系统，只写回两分区表还不够：MBR 已经被 `grub-install` 重建、prefix 指向过渡分区。完整恢复是写回两分区表后，把换装前备份的 MBR 前 1MiB 写回 `/dev/vda`，让引导链重新指向旧系统。这条路径没有在彩排里验证过，执行前先用 qemu 只读验收。
 - 单分区验收通过后的风险只剩"重启后内核不认识新表"，第 5、6 步的前置检查会暴露它。
+
+## 迁移完成后的清理
+
+换 grub 之后，syslinux 时代的试飞机制不再需要，但内核升级钩子还留在系统里：`/etc/kernel/postinst.d/zz-sid-boot-sync` 会在每次内核升级时调用 `sid-trial-sync-boot`，尝试挂载已删除的旧分区并打印警告。警告无害，但可以把这些残留移除：
+
+- `/etc/kernel/postinst.d/zz-sid-boot-sync`
+- `/usr/local/lib/sid-trial/` 与 `/usr/local/sbin/sid-trial-*`
+- `/boot/sid/` 下的内核副本
 
 ## 脚本
 

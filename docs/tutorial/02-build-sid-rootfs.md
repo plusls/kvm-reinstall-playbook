@@ -4,7 +4,7 @@
 
 ## 构建 sid rootfs
 
-旧系统需要先装好：`mmdebstrap`（构建 rootfs）、`squashfs-tools`（打包 rootfs.sqfs）、`kexec-tools`（试飞）、`syslinux-common` 和 `extlinux`（彩排造盘用）。
+旧系统需要先装好：`mmdebstrap`（构建 rootfs）、`squashfs-tools`（打包 rootfs.sqfs）、`kexec-tools`（试飞）、`syslinux-common` 和 `extlinux`（彩排造盘用），以及 `qemu-system-x86`、`qemu-utils`、`seabios`（每一步的只读验收）、`cpio`、`zstd`（拼接 initrd 与压缩）。`scripts/phase0-install.sh` 是这次实际用的装包脚本。
 
 用 mmdebstrap 构建。`--variant=standard` 加常用包，`--include` 里必须有安装器要带进 initrd 的 `squashfs-tools`；其余工具（blkid、sfdisk、mkfs.btrfs 等）来自基础系统或常用包。
 
@@ -16,7 +16,7 @@ mmdebstrap --variant=standard \
 
 镜像源按网络情况选：官方源慢就换国内镜像，但先确认镜像可用（有的镜像对特定出口 IP 返回 403）。
 
-构建完成后 chroot 进去做对齐配置（`scripts/phase1/sid-setup.sh`）：
+构建完成后 chroot 进去做对齐配置（`scripts/sid-setup.sh`）：
 
 1. 用户：uid/gid 沿用旧系统（virtiofs 权限按数字映射），sudo 免密，装入 authorized_keys。
 2. SSH：沿用旧系统的 host key（客户端 known_hosts 不变），关闭密码登录；删掉新版 OpenSSH 自动生成的多余 host key。
@@ -36,7 +36,7 @@ mmdebstrap --variant=standard \
 
 安装器的逻辑和数值在 `scripts/installer/init` 与 `installer.conf`：
 
-- 预检：分区表形态、vda1 起点与 boot 标记、`ldlinux.sys` 最高物理块在保留区之内。任何一项不符就退出，盘一个字节都不动。
+- 预检：分区表形态、vda1 起点与 boot 标记、`ldlinux.sys` 最高物理块在保留区之内。任何一项不符就退出，盘一个字节都不动。保留区的块数按 4KiB 块大小换算（`KEEP_SECTORS / 8`），旧系统 ext4 必须是 4KiB 块；1KiB 块要改成用 `dumpe2fs` 读块大小后换算。
 - 落盘：`e2fsck` 后 `resize2fs` 缩小 ext4，`sfdisk` 写新分区表（`--no-tell-kernel`），`blockdev --rereadpt` 刷新内核视图，`mkfs.btrfs` 建 vda2 和三个子卷，`unsquashfs` 解包，替换 fstab 占位符，把 `@` 里的 `/home` 搬进 `@home`，`sync`、卸载、`reboot -f`。
 - 安装器对已完成的形态是幂等的，任何一步失败都可以原样重跑。
 
@@ -57,3 +57,5 @@ mmdebstrap --variant=standard \
 ## 彩排
 
 正式落盘前，在嵌套虚拟机里把落盘和试飞完整跑一遍：`scripts/rehearsal/run-rehearsal.sh`，假旧盘是可丢弃的 qcow2，把预检拒绝、落盘、kexec 试飞、真实引导试飞、各种失败回退都验证一遍。假旧盘按真实来历造：先按保留区大小建文件系统、装 extlinux，再在线扩到整个分区，这样 `ldlinux.sys` 必然落在保留区里，预检和缩容才测到真实路径（见踩坑 7）。彩排的价值在阶段 3 之前暴露问题（`ldlinux.sys` 搬家、initrd 工具冲突、secure_path 都是彩排撞出来的）。
+
+彩排没有覆盖、要到真机第一次见分晓的部分：静态网络（彩排的 guest-root 换成了 DHCP）、10 条 virtiofs 共享的实际挂载、内核升级钩子 `zz-sid-boot-sync`、以及 480GiB 那段的 `resize2fs`、`mkfs.btrfs`、`unsquashfs` 耗时。前两项在 kexec 试飞时验证，后两项到落盘和提交阶段才验证。

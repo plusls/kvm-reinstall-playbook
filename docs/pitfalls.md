@@ -30,7 +30,7 @@
 
 现象：新建的 btrfs 分区 mount 报 `cannot mount; probably corrupted filesystem`，dmesg 里是 `EXT4-fs error: no journal found`。
 
-根因：ext4 的魔数在偏移 1024，mkfs.btrfs 不会清这个位置；blkid 探测到残留签名后误判成 ext4，mount 不带 `-t` 时就按 ext4 去挂。
+根因：ext4 的 superblock 在偏移 1024，魔数 0xEF53 在 1080，mkfs.btrfs 不会清这个位置；blkid 探测到残留签名后误判成 ext4，mount 不带 `-t` 时就按 ext4 去挂。
 
 做法：mkfs 前 `wipefs -a`，mount 显式 `-t btrfs`。
 

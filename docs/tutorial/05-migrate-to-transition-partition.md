@@ -18,7 +18,7 @@
 
    从顶层挂载创建，避免快照嵌套在 `@` 内部。
 
-2. 删旧分区、原位重建 32GiB 分区。旧分区正被系统使用，`blockdev --rereadpt` 会因设备忙失败，用 sfdisk 只写盘上的表：
+2. 删旧分区、原位重建 32GiB 分区。当前根所在的分区正在使用，`blockdev --rereadpt` 会因设备忙失败；旧分区本身没有挂载。用 sfdisk 只写盘上的表：
 
        sfdisk --no-reread --delete /dev/vda 1
        printf 'start=2048, size=67108864, type=83\n' | sfdisk --no-reread --append /dev/vda
@@ -34,8 +34,12 @@
        btrfs send /mnt/vda2top/@migrate | btrfs receive /mnt/new
        btrfs send /mnt/vda2top/@home-migrate | btrfs receive /mnt/new
        btrfs subvolume create /mnt/new/@snapshots
+       btrfs subvolume snapshot /mnt/new/@migrate /mnt/new/@
+       btrfs subvolume delete /mnt/new/@migrate
+       btrfs subvolume snapshot /mnt/new/@home-migrate /mnt/new/@home
+       btrfs subvolume delete /mnt/new/@home-migrate
 
-   两个要点：`wipefs -a` 清掉旧 ext4 在偏移 1024 的签名（不清的话 blkid 会误判、mount 会按 ext4 去挂，见踩坑 4）；`mount -t btrfs` 显式指定类型。接收来的子卷带 received_uuid，不能翻转只读，要对它们再做快照得到可写的 `@` / `@home`，删掉接收卷（见踩坑 3）。
+   两个要点：`wipefs -a` 清掉旧 ext4 的 superblock 签名（superblock 在偏移 1024，魔数在 1080；不清的话 blkid 会误判、mount 会按 ext4 去挂，见踩坑 4）；`mount -t btrfs` 显式指定类型。接收来的子卷带 received_uuid，不能翻转只读，所以对它们再做快照得到可写的 `@` / `@home`，删掉接收卷（见踩坑 3）。
 
 4. 改新分区里的 fstab，把旧 UUID 全部换成新分区 UUID。
 

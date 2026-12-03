@@ -64,10 +64,10 @@ sudo tar -C / -cf - etc | gzip -1 > backup/etc.tar.gz
 sudo dd if=/dev/vda bs=440 count=1 status=none | md5sum; sudo md5sum /boot/syslinux.cfg /boot/ldlinux.sys
 ```
 
-再抓一份对齐清单：用户与组、时区、locale、hosts、fstab、resolv.conf、sshd 配置、sudoers、各平台单元。`scripts/phase0/phase0-backup.sh` 是这次的实现，SSH 目标通过环境变量传入：
+再抓一份对齐清单：用户与组、时区、locale、hosts、fstab、resolv.conf、sshd 配置、sudoers、各平台单元。`scripts/phase0-backup.sh` 是这次的实现，SSH 目标通过环境变量传入：
 
 ```bash
-SSH_HOST=<host> SSH_PORT=<port> SSH_USER=<user> bash scripts/phase0/phase0-backup.sh
+SSH_HOST=<host> SSH_PORT=<port> SSH_USER=<user> bash scripts/phase0-backup.sh
 ```
 
 备份文件只放本地，不进 git（含密钥与机器指纹）。
