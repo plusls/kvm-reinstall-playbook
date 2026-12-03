@@ -10,7 +10,7 @@
 lsblk; sudo sfdisk -d /dev/vda; sudo blkid
 cat /proc/cmdline; uname -a
 ls /sys/firmware/efi 2>/dev/null || echo BIOS
-sudo md5sum /dev/vda bs=440 count=1  # MBR 前 440 字节
+sudo dd if=/dev/vda bs=440 count=1 status=none | md5sum  # MBR 前 440 字节
 ls -la /boot; cat /boot/syslinux.cfg 2>/dev/null
 ip addr; ip route; cat /etc/resolv.conf
 findmnt; cat /etc/fstab
@@ -61,7 +61,7 @@ grep -ac "login:" /tmp/boot-check.log
 sudo dd if=/dev/vda bs=1M count=1 status=none | gzip -1 > backup/vda-head-1MiB.bin.gz
 sudo tar -C / -cf - boot/syslinux.cfg boot/ldlinux.sys boot/vmlinuz boot/initrd.img | gzip -1 > backup/boot-chain.tar.gz
 sudo tar -C / -cf - etc | gzip -1 > backup/etc.tar.gz
-sudo md5sum /dev/vda bs=440 count=1; sudo md5sum /boot/syslinux.cfg /boot/ldlinux.sys
+sudo dd if=/dev/vda bs=440 count=1 status=none | md5sum; sudo md5sum /boot/syslinux.cfg /boot/ldlinux.sys
 ```
 
 再抓一份对齐清单：用户与组、时区、locale、hosts、fstab、resolv.conf、sshd 配置、sudoers、各平台单元。`scripts/phase0/phase0-backup.sh` 是这次的实现，SSH 目标通过环境变量传入：
