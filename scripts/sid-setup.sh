@@ -25,6 +25,7 @@ Wants=network-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# 示例地址（TEST-NET-1），按旧系统 /etc/resolv.conf 的实际取值替换
 ExecStart=/bin/sh -c 'printf "nameserver 192.0.2.1\nnameserver 8.8.8.8\n" > /etc/resolv.conf'
 
 [Install]
@@ -73,7 +74,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 EOT
 
-# ---------- 网络：静态地址，取值与旧系统 cidata bootcmd 完全一致；网卡名依赖内核命令行里的 net.ifnames=0 ----------
+# ---------- 网络：静态地址，示例取值（TEST-NET-1），按旧系统 cidata bootcmd 的实际值替换；网卡名依赖内核命令行里的 net.ifnames=0 ----------
 cat > /etc/systemd/network/10-eth0.network <<'EOT'
 [Match]
 Name=eth0

@@ -100,8 +100,10 @@ grub-editenv list
 qcow_run /tmp/step4-boot-migrated.log
 grep -qa "Linux version" /tmp/step4-boot-migrated.log || fail "新条目没有内核启动日志"
 grep -qa "Kernel command line:.*$NEW_UUID" /tmp/step4-boot-migrated.log || fail "新条目 cmdline 不含新 UUID"
-grep -qa "login:" /tmp/step4-boot-migrated.log || echo "注意：只读模式下新系统没有到 login，看日志确认挂载成功"
-echo "新条目验收通过"
+# 只读盘上新系统可能因无法写 btrfs 而没到 login，所以这里只做弱验收（cmdline 是硬断言）；
+# 真正的启动验证是重启后进入新系统。
+grep -qa "login:" /tmp/step4-boot-migrated.log || echo "注意：只读模式下新系统没有到 login（预期，cmdline 断言已通过）"
+echo "新条目验收通过（cmdline；login 不作为判定）"
 
 step "完成"
 echo "两条验收日志：/tmp/step4-boot-default.log /tmp/step4-boot-migrated.log"

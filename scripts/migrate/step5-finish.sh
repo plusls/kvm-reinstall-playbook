@@ -8,7 +8,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 
 step "0. 前置检查：单分区布局"
 sfdisk -d /dev/vda
-fdisk -l /dev/vda | grep -q "vda2" && fail "vda2 仍然存在"
+sfdisk -d /dev/vda | grep -q "vda2" && fail "vda2 仍然存在"
 # btrfs 子卷挂载时 findmnt 的 SOURCE 是 /dev/vda1[/@]，要去掉子卷后缀再比
 ROOT_SRC=$(findmnt -n -o SOURCE -T /)
 [ "${ROOT_SRC%%\[*}" = "/dev/vda1" ] || fail "当前根不在 vda1（实际 $ROOT_SRC）"

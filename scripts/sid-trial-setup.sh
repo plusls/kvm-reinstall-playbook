@@ -51,6 +51,7 @@ sed "s/@OLD_UUID@/$OLD_UUID/g" "$SRC/initramfs-earlyflip" > "$T/etc/initramfs-to
 sed "s/@OLD_UUID@/$OLD_UUID/g" "$SRC/initramfs-rescue" > "$T/etc/initramfs-tools/scripts/panic/zz-sid-trial-rescue"
 chmod 755 "$T/etc/initramfs-tools/scripts/init-premount/zz-sid-trial-earlyflip" "$T/etc/initramfs-tools/scripts/panic/zz-sid-trial-rescue"
 # 根盘是 virtio-blk 上的 btrfs：显式列出模块，不依赖 mkinitramfs 构建时 chroot 的 /sys 里能不能看到 vda
+# ext4 也列上：earlyflip 要挂旧系统的 ext4 分区来改 syslinux.cfg，不能只靠 mount 时的自动加载
 if ! grep -q '^# sid-trial modules' "$T/etc/initramfs-tools/modules" 2>/dev/null; then
   cat >> "$T/etc/initramfs-tools/modules" <<'EOF'
 
@@ -58,6 +59,7 @@ if ! grep -q '^# sid-trial modules' "$T/etc/initramfs-tools/modules" 2>/dev/null
 virtio_pci
 virtio_blk
 btrfs
+ext4
 EOF
 fi
 

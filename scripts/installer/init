@@ -79,6 +79,8 @@ total=$(cat "/sys/block/$DISK/size") || die "读不到 /sys/block/$DISK/size"
 [ "$NEW_START" -eq $((PART_START + KEEP_SECTORS)) ] || die "installer.conf 自相矛盾：NEW_START 不等于 PART_START + KEEP_SECTORS"
 orig_capacity=$((TOTAL_SECTORS - PART_START))
 new_size=$((TOTAL_SECTORS - NEW_START))
+# 保留区按 4KiB 块换算（KEEP_SECTORS / 8）：本流程要求旧系统 ext4 的块大小是 4KiB。
+# 1KiB 块的 ext4 会换算错，预检边界也会跟着错；换块大小需要改用 dumpe2fs 读块大小后换算。
 keep_blocks=$((KEEP_SECTORS / 8))
 
 STAGE=preflight
