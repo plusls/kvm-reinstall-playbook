@@ -9,6 +9,7 @@ S 'sudo tar -C / -cf - etc' | gzip -1 > "$B/etc.tar.gz"
 echo '[2/6] boot chain'
 S 'sudo tar -C / -cf - boot/syslinux.cfg boot/ldlinux.sys boot/ldlinux.c32 boot/vmlinuz boot/initrd.img' | gzip -1 > "$B/boot-chain.tar.gz"
 echo '[3/6] keys and platform scripts'
+# 平台注入的 helper（usr/bin 下的 setup-*、mount-* 等）名称因环境而异，不在这里枚举；需要留档时按目标环境补到 tar 的参数里
 S 'cd / && sudo tar -cf - root/.ssh home/admin' | gzip -1 > "$B/keys-platform.tar.gz"
 echo '[4/6] vda head 1MiB (MBR+VBR+gap)'
 S 'sudo dd if=/dev/vda bs=1M count=1 status=none' | gzip -1 > "$B/vda-head-1MiB.bin.gz"
