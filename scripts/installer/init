@@ -1,0 +1,216 @@
+#!/bin/sh
+# RAM 安装器：由 kexec 进内存运行（PID 1），把本地盘从"单分区 ext4"改成"缩小的 ext4 分区（保留区，大小见 installer.conf）+ btrfs"，再把 rootfs.sqfs 解包到 btrfs 的 @。
+# 设计、每一步失败后的磁盘状态表见 docs/tutorial/02-build-sid-rootfs.md；overlay 的组成见 scripts/phase1-build-installer.sh。
+#
+# 不变量：本脚本从头到尾不碰 vda1 上的引导文件，也不让它们搬家（缩容前在预检里核对 ldlinux.sys 落在保留区内），syslinux 的 DEFAULT 始终是 linux，
+# 所以无论在哪一步失败、panic 还是断电，重启的落点都是旧 Ubuntu。
+#
+# 两个写法上的约束：
+# - 不能用 set -e：这里每个失败都必须走到 die()（记日志再重启），不能悄悄停下或者带着错误继续。
+# - 只能用 busybox sh 的语法和基础 applet（mount、mkdir、cp、rm、grep、cat、sync、/bin/busybox reboot 等），
+#   sed、blkid 和磁盘工具则来自 overlay 私有目录里的 sid 程序。
+
+# overlay 带来的 sid 工具（e2fsck、sfdisk、blkid、blockdev、mkfs.btrfs、btrfs、unsquashfs、modprobe、sed 等）放在私有目录，排在 PATH 最前，
+# 下面一律按裸名字调用，命中的就是它们；为什么不按 sid 里的原路径放，见 scripts/phase1-build-installer.sh 里 TOOLDIR 处的说明。
+# 其余命令（mount、umount、mkdir、rmdir、cp、mv、rm、grep、cat、sync 等）在私有目录里没有同名文件，落到后面的路径，由基础 initrd 的 busybox 提供。
+PATH=/usr/lib/sid-installer/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOG=/install.log
+STAGE=boot
+: > "$LOG"
+
+log() {
+  local up=0 line
+  read -r up _ < /proc/uptime
+  line="[sid-installer ${up%%.*}s] $*"
+  echo "$line"
+  echo "$line" >> "$LOG"
+}
+
+# 把到目前为止的日志追加到旧系统 ext4 的 /var/log/reinstall-install.log 并落盘。
+# 没有 console 可看，重启进 Ubuntu 之后这份记录是唯一的现场。不能在 vda1 被本进程挂着的调用路径上使用。
+flush_old() {
+  mkdir -p /mnt/old
+  if mount -t ext4 -o noatime "$OLD_DEV" /mnt/old; then
+    mkdir -p /mnt/old/var/log && cat "$LOG" >> /mnt/old/var/log/reinstall-install.log
+    sync
+    umount /mnt/old
+  else
+    log "警告：挂载 $OLD_DEV 写日志失败，盘上不会有这次安装的记录"
+  fi
+}
+
+do_reboot() {
+  sync
+  # busybox 的 reboot applet 直接调 reboot(2)，不等进程退出、不卸载，效果等同 reboot -f
+  /bin/busybox reboot -f
+  while :; do :; done
+}
+
+die() {
+  log "!!! 失败（阶段：$STAGE）：$*"
+  log "重启的落点是旧 Ubuntu；盘处于哪一步之后的状态见 docs/tutorial/02-build-sid-rootfs.md，处理完可以原样重跑安装器"
+  flush_old
+  do_reboot
+}
+
+# ---------- 基础环境 ----------
+# initramfs-tools 的 initrd 顶层没有 /proc、/sys、/dev 这几个目录（平时由它自己的 init 用 mkdir -p 建出来），
+# 本脚本顶替了那个 init，挂载点就得自己建；否则三条 mount 全部失败，后面的 modprobe 也无从工作（彩排 R1 第一次运行就是这样失败的）
+mkdir -p /proc /sys /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
+. /etc/installer.conf
+
+STAGE=modules
+# virtio 驱动是内建还是模块取决于内核配置；modprobe 对两者都返回成功，这里只是保证模块形态时设备会就绪。
+# modprobe 的 stderr 要带进 die 的消息里：模块没加载成功时 flush_old 也写不成（块设备还没出现），/install.log 会跟着丢，控制台是唯一的现场
+for m in virtio_pci virtio_blk btrfs ext4; do
+  out=$(modprobe "$m" 2>&1) || die "modprobe $m 失败：$out"
+done
+log "RAM 安装器启动：$DISK 预期 $TOTAL_SECTORS 扇区，ext4 保留 $KEEP_SECTORS 扇区，$NEW_DEV 从扇区 $NEW_START 起"
+
+# ---------- 预检：几何与分区表必须与预期完全一致 ----------
+STAGE=preflight
+[ -b "/dev/$DISK" ] || die "/dev/$DISK 不存在（virtio-blk 没有驱动起来？）"
+[ -b "$OLD_DEV" ] || die "$OLD_DEV 不存在"
+total=$(cat "/sys/block/$DISK/size") || die "读不到 /sys/block/$DISK/size"
+[ "$total" = "$TOTAL_SECTORS" ] || die "$DISK 实际有 $total 扇区，预期 $TOTAL_SECTORS；盘换过或 installer.conf 不对，拒绝动手"
+[ "$NEW_START" -eq $((PART_START + KEEP_SECTORS)) ] || die "installer.conf 自相矛盾：NEW_START 不等于 PART_START + KEEP_SECTORS"
+orig_capacity=$((TOTAL_SECTORS - PART_START))
+new_size=$((TOTAL_SECTORS - NEW_START))
+keep_blocks=$((KEEP_SECTORS / 8))
+
+STAGE=preflight
+dump=$(sfdisk -d "/dev/$DISK" 2>>"$LOG") || die "sfdisk -d 读分区表失败"
+echo "$dump" >> "$LOG"
+echo "$dump" | grep -q '^label: dos' || die "分区表标签不是 dos"
+p1=$(echo "$dump" | grep "^$OLD_DEV :")
+p2=$(echo "$dump" | grep "^$NEW_DEV :")
+echo "$p1" | grep -q "start= *$PART_START," || die "$OLD_DEV 的起点不是扇区 $PART_START"
+echo "$p1" | grep -q 'bootable' || die "$OLD_DEV 没有 boot 标记"
+p1_size=$(echo "$p1" | sed -n 's/.*[ ,]size= *\([0-9][0-9]*\).*/\1/p')
+p1_count=$(echo "$dump" | grep -c "^/dev/$DISK[0-9][0-9]* :")
+# 原始形态只要求：盘上只有 vda1、起点和启动标记如上、并且 vda1 至少盖得住要保留的 KEEP 区域。不要求 vda1 正好到盘尾：
+# 平台扩容磁盘后，cloud-init 的 growpart 会把 vda1 撑到离盘尾 33 个扇区处（盘被平台扩容之后就是这样），
+# 盘尾那 33 个扇区不属于任何分区，也不妨碍在它前面新建 vda2。
+if [ "$p1_count" = 1 ] && [ -n "$p1_size" ] && [ "$p1_size" -ge "$KEEP_SECTORS" ] && [ "$p1_size" -le "$orig_capacity" ]; then
+  layout=original
+elif [ "$p1_size" = "$KEEP_SECTORS" ] && echo "$p2" | grep -q "size= *$new_size,"; then
+  # 上一次运行已经改过分区表（之后哪一步失败了，或者只是想重装）：照常从头再做一遍，各步对已完成的形态都是幂等的
+  layout=landed
+else
+  die "分区表既不是原始形态也不是落盘后的形态（$OLD_DEV：$p1 ／ $NEW_DEV：$p2）"
+fi
+diskid=$(sfdisk --disk-id "/dev/$DISK" 2>>"$LOG") || die "读取磁盘标识失败"
+log "分区表形态：$layout，磁盘标识 $diskid"
+
+# 缩容的硬性前提：引导扇区（vda1 的首扇区，位于文件系统第 0 块里 superblock 之前，e2fsck 和 resize2fs 都不写它）里写死了 ldlinux.sys 的起始扇区，
+# ldlinux.sys 自己又是一串连续扇区，由引导扇区按绝对位置直接读。resize2fs 缩容会把新边界以上的块搬到下面：彩排的假盘上 ldlinux.sys 原本在第 2665770 块，
+# 从 12GiB 缩到 8GiB 之后被搬到了第 154031 块，文件内容完好、引导扇区里的指针却还指着旧位置，重启后 SeaBIOS 直接报 Boot error，旧 Ubuntu 再也起不来。
+# 新边界以内的块 resize2fs 不会搬动，所以动手之前先确认 ldlinux.sys 整个落在保留区里，不在就一步都不做。
+# 具体位置随盘和文件系统布局变化，以 debugfs 的实际输出为准。debugfs 读不到文件时退出码也是 0，只能靠输出判断。
+ld_last=$(debugfs -c -R "stat /boot/ldlinux.sys" "$OLD_DEV" 2>>"$LOG" \
+  | sed -n '/^EXTENTS:/,$p' | tr ' ' '\n' | sed -n 's/^([0-9]*):\([0-9][0-9]*\)$/\1/p;s/^([0-9]*-[0-9]*):[0-9]*-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
+case $ld_last in
+  ''|*[!0-9]*) die "预检：读不出 /boot/ldlinux.sys 的块位置（debugfs 的输出见 $LOG），无法确认缩容不会让它搬家，拒绝动手；盘未被改动" ;;
+esac
+if [ "$ld_last" -ge "$keep_blocks" ]; then
+  die "预检：ldlinux.sys 占据到第 $ld_last 块，超出保留区（0..$((keep_blocks - 1)) 块）。缩容会把它搬到别处，引导扇区里的指针不会跟着变，旧 Ubuntu 将无法引导。盘未被改动；要装下去只能加大 KEEP_SECTORS"
+fi
+log "ldlinux.sys 占据到第 $ld_last 块，在保留区（0..$((keep_blocks - 1)) 块）以内，缩容不会搬动它"
+
+# ---------- 步骤 1：离线缩小 ext4（只动文件系统，不动分区表） ----------
+STAGE=shrink-ext4
+e2fsck -f -p "$OLD_DEV" >>"$LOG" 2>&1
+case $? in
+  0) log "e2fsck：干净" ;;
+  1) log "e2fsck：修复了文件系统不一致（rc=1）" ;;
+  *) die "e2fsck 返回非零且未能自动修复，放弃；ext4 未被改动或只被部分修复" ;;
+esac
+resize2fs "$OLD_DEV" "$keep_blocks" >>"$LOG" 2>&1 || die "resize2fs 缩到 $keep_blocks 块失败；分区表未动，旧 Ubuntu 仍可启动"
+log "ext4 已缩到 $keep_blocks 块（$KEEP_SECTORS 扇区）"
+flush_old
+
+# ---------- 步骤 2：重写分区表（单个扇区，保留磁盘标识与 boot 标记） ----------
+STAGE=repartition
+if [ "$layout" = original ]; then
+  sfdisk --no-reread --no-tell-kernel "/dev/$DISK" >>"$LOG" 2>&1 <<EOF || die "sfdisk 重写分区表失败"
+label: dos
+label-id: $diskid
+device: /dev/$DISK
+unit: sectors
+
+$OLD_DEV : start=$PART_START, size=$KEEP_SECTORS, type=83, bootable
+$NEW_DEV : start=$NEW_START, size=$new_size, type=83
+EOF
+  dump=$(sfdisk -d "/dev/$DISK" 2>>"$LOG") || die "重写后读分区表失败"
+  echo "$dump" >> "$LOG"
+  echo "$dump" | grep -q "^label-id: $diskid" || die "重写后磁盘标识变了（应为 $diskid）"
+  echo "$dump" | grep -q "^$OLD_DEV : start= *$PART_START, size= *$KEEP_SECTORS,.*bootable" || die "重写后 $OLD_DEV 不是预期的大小与 boot 标记"
+  echo "$dump" | grep -q "^$NEW_DEV : start= *$NEW_START, size= *$new_size," || die "重写后 $NEW_DEV 不是预期的大小"
+  # 上面只改了盘上的分区表（--no-tell-kernel），内核里的分区视图要显式刷新：initrd 里没有 udev，不刷新的话 /dev/vda2 根本不会出现，
+  # /dev/vda1 也还是整盘大小。外层主机上分区“自己出现”，是 udev 打开整盘设备时内核顺带重读的结果，安装器环境里没有这样的进程。
+  # 这一步失败时盘上已是新分区表、内核视图还是旧的：旧 Ubuntu 照常可启动，重启后分区表生效，原样重跑即可
+  blockdev --rereadpt "/dev/$DISK" >>"$LOG" 2>&1 || die "blockdev --rereadpt 失败：内核分区视图没有更新；分区表已写入盘上，重启后生效，重启后原样重跑即可"
+  [ -b "$NEW_DEV" ] || die "刷新后 $NEW_DEV 没有出现，内核没有接受新的分区表"
+  [ "$(cat "/sys/class/block/${OLD_DEV##*/}/size")" = "$KEEP_SECTORS" ] || die "刷新后 $OLD_DEV 的内核大小不是 $KEEP_SECTORS 扇区"
+  log "内核分区视图已刷新：$OLD_DEV 为 $KEEP_SECTORS 扇区，$NEW_DEV 已出现"
+  log "分区表已重写：$OLD_DEV 保留前 $KEEP_SECTORS 扇区，$NEW_DEV 占 $new_size 扇区"
+else
+  log "分区表已经是落盘后的形态，跳过重写"
+fi
+flush_old
+
+# ---------- 步骤 3：建 btrfs，建子卷，按最终挂载参数挂上 @ ----------
+STAGE=make-btrfs
+mkfs.btrfs -f -L "$BTRFS_LABEL" "$NEW_DEV" >>"$LOG" 2>&1 || die "mkfs.btrfs 失败"
+mkdir -p /mnt/new
+mount -t btrfs -o noatime "$NEW_DEV" /mnt/new || die "挂载新 btrfs 失败"
+btrfs subvolume create /mnt/new/@ >>"$LOG" 2>&1 || die "创建子卷 @ 失败"
+btrfs subvolume create /mnt/new/@home >>"$LOG" 2>&1 || die "创建子卷 @home 失败"
+btrfs subvolume create /mnt/new/@snapshots >>"$LOG" 2>&1 || die "创建子卷 @snapshots 失败"
+sync
+umount /mnt/new || die "卸载新建的 btrfs 失败"
+mount -t btrfs -o "subvol=@,$MOUNT_OPTS" "$NEW_DEV" /mnt/new || die "按 subvol=@ 挂载失败"
+log "btrfs 已建好：@、@home、@snapshots，@ 按 $MOUNT_OPTS 挂载"
+flush_old
+
+# ---------- 步骤 4：解包 rootfs 到 @ ----------
+STAGE=unsquash
+# unsquashfs 的目标目录必须不存在，所以先解到 @ 里的临时子目录再整体挪上来（同一文件系统内是改名，瞬时完成）
+unsquashfs -f -d /mnt/new/rootfs /payload/rootfs.sqfs >>"$LOG" 2>&1 || die "unsquashfs 解包失败"
+# 循环条件要写成 [ -L ] || [ -e ]：根顶层有 initrd.img、vmlinuz 及它们的 .old 版本，都是指向 boot/ 里内核文件的符号链接，
+# boot/ 按字母序先被挪走之后它们就成了悬空链接；只看 -e 会把它们当成"通配符没匹配上"而跳过，留在临时目录里让后面的 rmdir 失败（彩排整跑时撞到过）
+for f in /mnt/new/rootfs/* /mnt/new/rootfs/.[!.]*; do
+  [ -L "$f" ] || [ -e "$f" ] || continue
+  mv "$f" /mnt/new/ || die "把解包内容挪到 @ 根失败：$f"
+done
+rmdir /mnt/new/rootfs || die "清理 @ 里的临时目录失败"
+log "rootfs 已解包到 @"
+flush_old
+
+# ---------- 步骤 5：配置新根（fstab 占位符、/home 搬进 @home、留日志） ----------
+STAGE=finalize
+NEW_UUID=$(blkid -c /dev/null -s UUID -o value "$NEW_DEV") || die "读不到 $NEW_DEV 的 UUID"
+[ -n "$NEW_UUID" ] || die "$NEW_DEV 的 UUID 是空的"
+sed -i "s/@@BTRFS_UUID@@/$NEW_UUID/g" /mnt/new/etc/fstab || die "替换 fstab 占位符失败"
+if grep -q '@@' /mnt/new/etc/fstab; then die "fstab 里还有没替换的占位符"; fi
+
+# @ 里的 /home 是 useradd -m 生成的 admin 家目录（含公钥），平时被 @home 的挂载遮住，搬进 @home 再删掉，免得两份并存分不清
+mkdir -p /mnt/home
+mount -t btrfs -o "subvol=@home,$MOUNT_OPTS" "$NEW_DEV" /mnt/home || die "挂载 @home 失败"
+cp -a /mnt/new/home/. /mnt/home/ || die "把 /home 内容复制进 @home 失败"
+sync
+[ -s /mnt/home/admin/.ssh/authorized_keys ] || die "@home 里没有 admin 的 authorized_keys"
+rm -rf /mnt/new/home/* /mnt/new/home/.[!.]*
+log "已把 /home 内容搬进 @home；btrfs UUID 是 $NEW_UUID"
+
+STAGE=done
+log "全部完成。即将强制重启，落点是旧 Ubuntu（syslinux 的 DEFAULT 一直是 linux）；之后在 Ubuntu 上运行 sid-trial-arm 进入试飞"
+cp "$LOG" /mnt/new/var/log/reinstall-install.log || die "把安装日志写进新根失败"
+sync
+umount /mnt/home || die "卸载 @home 失败"
+umount /mnt/new || die "卸载 @ 失败"
+flush_old
+do_reboot

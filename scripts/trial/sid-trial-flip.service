@@ -1,0 +1,11 @@
+[Unit]
+Description=sid trial expired: flip syslinux DEFAULT back to Ubuntu and reboot
+# 兜住"sid 起来了但 SSH 连不上"：试飞期间任何一次重启都会落回 Ubuntu（initramfs 的 earlyflip 已经翻过 DEFAULT），
+# 但没人能登录的 sid 不会自己重启，由本单元强制重启。提交条目的启动里条件不满足，即使手动 start 也不会把机器重启掉。
+ConditionKernelCommandLine=sid.trial=1
+
+[Service]
+Type=oneshot
+# 翻转失败也照样重启：DEFAULT 没翻成的话重启后还是试飞条目，下一轮定时器会再来一次，总好过一个没人能登录又永远不重启的系统
+ExecStart=-/usr/local/sbin/sid-trial-rollback
+ExecStart=/usr/bin/systemctl reboot --force

@@ -1,0 +1,31 @@
+#!/bin/sh
+# 装成 sid 的 /etc/initramfs-tools/scripts/panic/zz-sid-trial-rescue（@OLD_UUID@ 在安装时替换成旧系统分区的 UUID）。
+# initramfs-tools 的 panic() 在没有 panic= 内核参数时，先运行 /scripts/panic 下的脚本，再掉进交互 shell；本脚本把默认条目
+# 翻回 linux 并强制重启。试飞条目带 panic=15，panic() 不运行这里而是自己等 15 秒后重启（那时 earlyflip 早已翻过 DEFAULT），
+# 所以本脚本实际只服务已提交条目：sid 提交后 initramfs 阶段失败（根挂载失败、fsck 要求人工处理、找不到 init 等），
+# 机器自救回旧 Ubuntu，不会反复撞同一个起不来的系统。取舍与代价见 docs/tutorial/03-trial-switch.md。
+# 约定同 initramfs-earlyflip：构建时以 prereqs 参数执行，启动时被 ORDER source，正文包在子 shell 里。
+prereqs()
+{
+	echo ""
+}
+case $1 in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+(
+	echo "sid-trial-rescue: initramfs 阶段失败，把 syslinux 默认条目翻回 linux 并重启"
+	mkdir -p /oldsys
+	dev=$(blkid -l -t "UUID=@OLD_UUID@" -o device)
+	if [ -n "$dev" ] && mount -t ext4 -o noatime "$dev" /oldsys; then
+		sed -i 's/^DEFAULT .*/DEFAULT linux/' /oldsys/boot/syslinux.cfg
+		sync
+		umount /oldsys
+	else
+		echo "sid-trial-rescue: 挂不上旧系统分区，没能翻转；重启后仍会是 sid"
+	fi
+	reboot -f
+)

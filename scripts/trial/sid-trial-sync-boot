@@ -1,0 +1,39 @@
+#!/bin/bash
+# 在 sid 里运行：把 /boot 下的内核与 initrd 同步到旧 ext4 的 /boot/sid/，并按同一版本重写 syslinux.cfg 的 LABEL sid 块。
+# DEFAULT 和"是不是试飞条目"都保持现状：试飞条目仍是试飞条目（带 sid.trial=1），提交条目仍是提交条目。
+# sid 里内核升级时由 /etc/kernel/postinst.d/zz-sid-boot-sync 自动带着新版本号调用，也可以手动运行。
+# 用法：sid-trial-sync-boot [内核版本]；不带参数时取 /boot 下版本号最新的内核。
+set -euo pipefail
+SID_TRIAL_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+. "$SID_TRIAL_DIR/sid-trial-lib.sh"
+
+[ "$(id -u)" = 0 ] || die '需要 root'
+[ "$(findmnt -n -o FSTYPE -T /)" = btrfs ] || die '只能在 sid（btrfs 根）里运行'
+NEW_UUID=$(findmnt -n -o UUID -T /)
+
+if [ $# -ge 1 ]; then
+  VER=$1
+else
+  VER=$(cd /boot && ls vmlinuz-*-amd64 | sort -V | tail -n 1)
+  VER=${VER#vmlinuz-}
+fi
+[ -s "/boot/vmlinuz-$VER" ] && [ -s "/boot/initrd.img-$VER" ] || die "/boot 里缺 vmlinuz-$VER 或配套的 initrd.img-$VER"
+
+sync_cb() {
+  local d=$1 def trial=0
+  if [ ! -e "$d/syslinux.cfg.pre-trial" ]; then
+    echo "sid-trial: 缺少 $d/syslinux.cfg.pre-trial，这个系统不是经 sid-trial-arm 切过来的？" >&2
+    return 1
+  fi
+  def=$(sed -n 's/^DEFAULT //p' "$d/syslinux.cfg" | head -n 1)
+  # 原始 Ubuntu 条目的 APPEND 里没有 sid.trial=1，所以全文匹配等价于匹配 LABEL sid 块
+  if grep -q 'sid\.trial=1' "$d/syslinux.cfg"; then trial=1; fi
+  install -d -m 755 "$d/sid"
+  install -m 644 "/boot/vmlinuz-$VER" "$d/sid/vmlinuz-$VER"
+  install -m 644 "/boot/initrd.img-$VER" "$d/sid/initrd.img-$VER"
+  sync
+  regenerate_syslinux_cfg "$d" "$VER" "$NEW_UUID" "$def" "$trial"
+  prune_boot_sid "$d" "$VER"
+}
+with_syslinux_boot sync_cb
+echo "已同步：/boot/sid/ 下是 $VER，syslinux.cfg 的 LABEL sid 指向它（DEFAULT 未改）。"

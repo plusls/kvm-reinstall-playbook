@@ -1,0 +1,52 @@
+#!/bin/bash
+# 在旧 Ubuntu 上运行：把 btrfs 里 sid 的内核与 initrd 同步到 /boot/sid，然后进入试飞。
+#   sudo sid-trial-arm            重写 syslinux.cfg（DEFAULT sid 加新的试飞 LABEL sid）并重启，从 sid 试飞；
+#                                 试飞期间任何重启都会落回 Ubuntu，15 分钟内不 commit 还会被定时器强制重启回 Ubuntu
+#   sudo sid-trial-arm --kexec    不改 syslinux.cfg，用 kexec 试飞一次；之后任何重启仍然回 Ubuntu（docs/tutorial/03-trial-switch.md）
+set -euo pipefail
+SID_TRIAL_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+. "$SID_TRIAL_DIR/sid-trial-lib.sh"
+
+[ "$(id -u)" = 0 ] || die '需要 root'
+[ "$(findmnt -n -o UUID -T /)" = "$OLD_UUID" ] || die '只能在旧 Ubuntu 上运行（当前根文件系统不是旧系统的 ext4）'
+case "${1:-}" in ''|--kexec) ;; *) die "未知参数：$1（可用：不带参数、--kexec）" ;; esac
+
+NEW_UUID=$(blkid -c /dev/null -s UUID -o value "$NEW_DEV") || die "读不到 $NEW_DEV 的 UUID，阶段 3 落盘还没做"
+MNT=$(mktemp -d /run/sid-trial-new.XXXXXX)
+# trap 只负责中途出错（set -e）时的卸载；读完文件后正常路径自己卸载并解除 trap，否则退出时 trap 会对着已卸载的目录再 umount 一次，把成功运行的退出码变成 32
+trap 'umount "$MNT"; rmdir "$MNT"' EXIT
+mount -t btrfs -o subvol=@,ro "UUID=$NEW_UUID" "$MNT"
+
+# 取 @ 里 /boot 下版本号最新的内核，initrd 用配套的那个
+VER=$(cd "$MNT/boot" && ls vmlinuz-*-amd64 | sort -V | tail -n 1)
+VER=${VER#vmlinuz-}
+[ -s "$MNT/boot/initrd.img-$VER" ] || die "@ 里缺 initrd.img-$VER"
+install -d -m 755 /boot/sid
+install -m 644 "$MNT/boot/vmlinuz-$VER" "/boot/sid/vmlinuz-$VER"
+install -m 644 "$MNT/boot/initrd.img-$VER" "/boot/sid/initrd.img-$VER"
+sync
+umount "$MNT"
+rmdir "$MNT"
+trap - EXIT
+
+if [ "${1:-}" = --kexec ]; then
+  kexec -l "/boot/sid/vmlinuz-$VER" --initrd="/boot/sid/initrd.img-$VER" --append="$(sid_cmdline "$NEW_UUID" 1)"
+  echo "kexec 镜像已装载（sid $VER）。SSH 会断开，重新连 <host>:<ssh-port> 看到的就是 sid。"
+  echo "kexec 只试飞这一次，syslinux.cfg 没有改动：之后任何一次重启都会回到 Ubuntu。"
+  systemctl kexec
+  exit 0
+fi
+
+arm_cb() {
+  local d=$1
+  if [ ! -e "$d/syslinux.cfg.pre-trial" ]; then
+    install -m 644 "$d/syslinux.cfg" "$d/syslinux.cfg.pre-trial"
+    sync
+  fi
+  regenerate_syslinux_cfg "$d" "$VER" "$NEW_UUID" sid 1
+  prune_boot_sid "$d" "$VER"
+}
+with_syslinux_boot arm_cb
+echo "syslinux.cfg 已切到 sid 试飞条目（原始副本存为 syslinux.cfg.pre-trial）。即将重启，SSH 断开后重新连 <host>:<ssh-port>。"
+echo "起来后想留下就运行 sudo sid-trial-commit；不 commit 的话，重启或 15 分钟到期都会回到 Ubuntu。"
+systemctl reboot

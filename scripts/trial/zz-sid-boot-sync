@@ -1,0 +1,11 @@
+#!/bin/sh
+# 装在 sid 的 /etc/kernel/postinst.d/zz-sid-boot-sync：内核安装或升级后，把新内核与 initrd 同步到 syslinux 侧的 /boot/sid/。
+# zz 前缀保证它在 initramfs-tools 的钩子之后运行，此时 initrd.img-$1 已经生成。
+# $1 是内核版本。同步失败只告警、不让内核包的 configure 失败：失败退出会把 dpkg 留在半配置状态，
+# 而且新内核已经装好、下次经 syslinux 重启照样可能起不来，问题不在退出码上。
+set -e
+[ "$(findmnt -n -o FSTYPE -T /)" = btrfs ] || exit 0
+if ! /usr/local/sbin/sid-trial-sync-boot "$1"; then
+  echo "zz-sid-boot-sync: 同步 /boot/sid 失败。经 syslinux 的下一次重启会用到旧的或缺失的 /boot/sid 文件，先手动运行 sid-trial-sync-boot 排查。" >&2
+  exit 0
+fi

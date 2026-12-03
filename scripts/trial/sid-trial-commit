@@ -1,0 +1,36 @@
+#!/bin/bash
+# 在 sid 里运行：确认试飞结果，把 syslinux.cfg 里的 LABEL sid 重写成已提交条目（不带 sid.trial=1），DEFAULT 设为 sid。
+# 提交条目不触发 initramfs 的 earlyflip，也不满足 sid-trial.timer 的条件，所以此后重启稳定进 sid；
+# 要退回旧 Ubuntu，运行 sudo sid-trial-rollback 再重启（之后再 arm 就是一次新的试飞）。
+set -euo pipefail
+SID_TRIAL_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+. "$SID_TRIAL_DIR/sid-trial-lib.sh"
+
+[ "$(id -u)" = 0 ] || die '需要 root'
+[ "$(findmnt -n -o FSTYPE -T /)" = btrfs ] || die '只能在 sid（btrfs 根）里运行'
+NEW_UUID=$(findmnt -n -o UUID -T /)
+
+commit_cb() {
+  local d=$1
+  if [ ! -e "$d/syslinux.cfg.pre-trial" ]; then
+    echo "sid-trial: 缺少 $d/syslinux.cfg.pre-trial，这个系统不是经 sid-trial-arm 切过来的？" >&2
+    return 1
+  fi
+  # 沿用 cfg 当前引用的版本（试飞期间升过内核时它比 uname -r 新）；kexec 试飞时 cfg 里还没有 LABEL sid，就用正在运行的内核。
+  # ver 不能声明成 local：回调返回之后下面的提示语还要用它
+  ver=$(sed -n 's#^ *KERNEL /boot/sid/vmlinuz-##p' "$d/syslinux.cfg" | head -n 1)
+  ver=${ver:-$(uname -r)}
+  # 要核对的是 syslinux 实际加载的那份副本，在旧系统 ext4 的 /boot/sid/ 下（回调参数 $d 就是旧系统的 /boot）。
+  # 不能写 /boot/sid/…：本脚本在 sid 里运行，sid 的 /boot 是 btrfs 上的另一个目录，里面只有内核包自己装的 vmlinuz-*，没有 sid/ 子目录（彩排 R3 的 commit 撞到的）
+  if [ ! -s "$d/sid/vmlinuz-$ver" ] || [ ! -s "$d/sid/initrd.img-$ver" ]; then
+    echo "sid-trial: 旧系统（vda1）的 /boot/sid 下没有 $ver 的内核或 initrd 副本，先运行 sid-trial-sync-boot" >&2
+    return 1
+  fi
+  regenerate_syslinux_cfg "$d" "$ver" "$NEW_UUID" sid 0
+}
+with_syslinux_boot commit_cb
+# commit 只改磁盘上的 syslinux.cfg，本会话的 cmdline 仍带 sid.trial=1；不 stop 定时器的话，
+# 15 分钟到期时 sid-trial-flip.service 仍会触发（rollback 把刚提交的 DEFAULT 翻回 linux，再强制重启）。
+# 已提交条目在下次启动时条件不满足，定时器不会启动，不影响以后的 arm 和 rollback
+systemctl stop sid-trial.timer
+echo "已提交：syslinux 默认条目是 sid（$ver，已提交形式，不再被自动翻回）。重启仍进 sid；要回 Ubuntu，运行 sudo sid-trial-rollback 再重启。"

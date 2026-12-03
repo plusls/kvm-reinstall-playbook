@@ -1,0 +1,26 @@
+#!/bin/sh
+# 装成 sid 的 /etc/initramfs-tools/hooks/zz-sid-trial：mkinitramfs 构建时运行，往 initrd 里补 earlyflip 与救援脚本要用的工具。
+# 骨架（prereqs 分支）是 initramfs-tools 对所有 hook 与启动脚本的约定，见 hook-functions 的 get_prereq_pairs。
+# PREREQ 让本 hook 排在 busybox 包的 zz-busybox 之后：那个 hook 给 initrd 的 usr/bin 下所有 applet 建 busybox 硬链接，只为不存在的命令建，
+# 并且注明自己要放在最后"以免覆盖别的手段提供的命令"；排在它后面，下面那次替换才不会被它再建回来的链接顶掉。
+PREREQ="zz-busybox"
+prereqs()
+{
+	echo "$PREREQ"
+}
+case $1 in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+# earlyflip 与救援脚本用 sed 改写 syslinux.cfg。基础 initrd 里的 usr/bin/sed 是 zz-busybox 建的 applet 链接，能用，
+# 但那是 busybox 包编译时的选项；显式带一份 GNU sed，不把试飞的一次性语义押在它身上。
+# 两个坑（initramfs-tools 0.151 的 hook-functions）：copy_file 发现目标已存在就直接 return 1、不会覆盖；
+# call_scripts 又把 hook 的非零返回当成构建失败中止 mkinitramfs。所以要先删掉那个 applet 链接，copy_exec 才能拷进去并正常返回 0。
+# 其余工具（mount、umount、mkdir、cat、sync、blkid、reboot）基础 initrd 自带且 init 自己就在用，不需要额外带。
+rm -f "${DESTDIR}/usr/bin/sed"
+copy_exec /usr/bin/sed /usr/bin/sed

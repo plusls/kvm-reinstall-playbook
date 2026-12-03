@@ -1,0 +1,12 @@
+[Unit]
+Description=Uncommitted sid trial expires after 15 minutes: flip syslinux back to Ubuntu and reboot
+# 只有试飞条目（APPEND 带 sid.trial=1）满足这个条件；提交条目的启动里本定时器直接被跳过。
+ConditionKernelCommandLine=sid.trial=1
+
+[Timer]
+OnBootSec=15min
+AccuracySec=30s
+Unit=sid-trial-flip.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,16 @@
+#!/bin/bash
+# 把 syslinux 的默认条目改回旧 Ubuntu（linux）。Ubuntu 侧和 sid 侧都能运行，只改 syslinux.cfg 的 DEFAULT 一行，
+# LABEL sid 块原样保留（下一次 sid-trial-arm 或 sid-trial-commit 会重新生成它）。本脚本不重启，改完要重启才生效。
+# 试飞期间 DEFAULT 本来就被 initramfs 提前翻回了 linux，此时运行本脚本等于确认；提交之后用它切回 Ubuntu。
+set -euo pipefail
+SID_TRIAL_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+. "$SID_TRIAL_DIR/sid-trial-lib.sh"
+
+[ "$(id -u)" = 0 ] || die '需要 root'
+
+rollback_cb() {
+  sed -i 's/^DEFAULT .*/DEFAULT linux/' "$1/syslinux.cfg"
+  grep -qx 'DEFAULT linux' "$1/syslinux.cfg"
+}
+with_syslinux_boot rollback_cb
+echo 'syslinux 默认条目已是 linux，重启后进旧 Ubuntu。'
